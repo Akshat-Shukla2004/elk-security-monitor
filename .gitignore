@@ -1,0 +1,21 @@
+﻿# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# Python / caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Secrets / env files
+.env
+*.pem
+*.key
+
+# Large Docker / ES data if any accidentally exist locally
+esdata/
+data/

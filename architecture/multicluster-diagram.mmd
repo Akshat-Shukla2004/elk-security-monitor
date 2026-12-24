@@ -1,0 +1,53 @@
+flowchart LR
+  subgraph Sources["Log sources"]
+    AUTH["Authentication servers"]
+    FW["Firewalls / network devices"]
+    APP["Applications / syslog"]
+  end
+
+  subgraph Ingest["Ingest tier"]
+    LS1["Logstash cluster A"]
+    LS2["Logstash cluster B"]
+    PIPE["Parsing, ECS normalization,<br/>enrichment and routing"]
+    AUTH --> LS1
+    FW --> LS1
+    APP --> LS2
+    LS1 --> PIPE
+    LS2 --> PIPE
+  end
+
+  subgraph ClusterA["Elastic cluster A - primary"]
+    COORD_A["Coordinating / ingest nodes"]
+    HOT_A["Hot data nodes"]
+    WARM_A["Warm data nodes"]
+    COLD_A["Cold / frozen data nodes"]
+    ML["ML / anomaly detection"]
+    ALERT["Alerting / notification rules"]
+    COORD_A --> HOT_A --> WARM_A --> COLD_A
+    ML --> HOT_A
+    ALERT --> COORD_A
+  end
+
+  subgraph ClusterB["Elastic cluster B - regional"]
+    COORD_B["Coordinating nodes"]
+    DATA_B["Hot / warm data nodes"]
+    COORD_B --> DATA_B
+  end
+
+  PIPE --> COORD_A
+  PIPE --> COORD_B
+  subgraph Access["Kibana and team access"]
+    KIB["Kibana spaces"]
+    SOC["SOC team"]
+    NET["Network team"]
+    APPTEAM["Application teams"]
+    RBAC["Role-based access control<br/>cluster privileges + index privileges"]
+    SOC --> RBAC
+    NET --> RBAC
+    APPTEAM --> RBAC
+    RBAC --> KIB
+  end
+  KIB --> CCS["Cross-cluster search (CCS)<br/>clusterA:auth-logs*,<br/>clusterB:firewall-logs*"]
+  CCS --> COORD_A
+  CCS --> COORD_B
+  ALERT --> KIB
