@@ -1,0 +1,50 @@
+flowchart LR
+  subgraph Sources["Log sources"]
+    AUTH["Authentication servers"]
+    FIREWALL["Firewalls"]
+    APPS["Applications / syslog"]
+  end
+
+  subgraph Ingest["Ingest and parsing"]
+    LS["Logstash pipeline"]
+    NORMALIZE["Parse, normalize, enrich"]
+    AUTH --> LS
+    FIREWALL --> LS
+    APPS --> LS
+    LS --> NORMALIZE
+  end
+
+  subgraph ClusterA["Elastic cluster A"]
+    COORD_A["Coordinating / ingest nodes"]
+    HOT_A["Hot data nodes"]
+    WARM_A["Warm data nodes"]
+    COLD_A["Cold data nodes"]
+    COORD_A --> HOT_A --> WARM_A --> COLD_A
+  end
+
+  subgraph ClusterB["Elastic cluster B"]
+    COORD_B["Coordinating nodes"]
+    DATA_B["Hot / warm data nodes"]
+    COORD_B --> DATA_B
+  end
+
+  NORMALIZE --> COORD_A
+  NORMALIZE --> COORD_B
+
+  subgraph Kibana["Kibana and alerting"]
+    SPACES["Team spaces and RBAC"]
+    DASH["Dashboards and Discover"]
+    RULES["Kibana alert rules"]
+    SCRIPT["Brute-force script fallback"]
+    SPACES --> DASH
+    DASH --> RULES
+  end
+
+  TEAMS["SOC / network / app teams"] --> SPACES
+  CCS["Cross-cluster search (CCS)"] --> COORD_A
+  CCS --> COORD_B
+  DASH --> CCS
+  RULES --> NOTIFY["Email / webhook actions"]
+  SCRIPT --> ESAPI["Elasticsearch _search API"]
+  ESAPI --> COORD_A
+  SCRIPT --> NOTIFY

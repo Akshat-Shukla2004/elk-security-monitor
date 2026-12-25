@@ -16,7 +16,12 @@ $template = @{
             properties = @{
                 "@timestamp" = @{ type = "date" }
                 source_ip = @{ type = "ip" }
-                login_status = @{ type = "keyword" }
+                login_status = @{
+                    type = "keyword"
+                    fields = @{
+                        keyword = @{ type = "keyword" }
+                    }
+                }
                 auth_action = @{ type = "keyword" }
                 username = @{ type = "keyword" }
             }

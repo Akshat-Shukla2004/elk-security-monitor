@@ -1,155 +1,146 @@
 # ELK Security Monitor
 
-A local Elastic Stack 8.17.0 demonstration that ingests synthetic authentication
-logs, visualizes failed logins in Kibana, and detects repeated failures and
-unusual source-IP spikes. The existing single-node Docker Compose setup and the
-`auth-logs` index name are preserved. The multicluster diagram describes a
-production-oriented target architecture; it does not change the local demo into
-a multicluster deployment.
+A local Elastic Stack 8.17.0 demo for authentication-log ingestion, Kibana
+visualization, and brute-force detection. Docker Compose remains a single-node
+setup; [the architecture diagram](docs/architecture.mmd) shows a multicluster
+target design.
 
-## Architecture and implementation
+## Architecture
 
-`docker-compose.yml` runs Elasticsearch, Logstash, and Kibana at versions
-8.17.0. Logstash reads `logs/auth.log` with the pipeline in
-`logstash/pipeline/logstack.conf`, parses the timestamp, level, action, username,
-and source IP, and writes events to `auth-logs`. `scripts/setup_index_template.ps1`
-defines exact field mappings for new `auth-logs` indices. The Python detector
-queries Elasticsearch directly, so alerting works without Kibana's paid or
-licensed alerting features.
+Authentication, firewall, and application/syslog sources send events through
+Logstash parsing and normalization into Elasticsearch data clusters. Kibana
+spaces and RBAC separate team access; dashboards, Kibana alert rules, and the
+standalone detection script provide monitoring and notifications. The
+multicluster diagram includes coordinating and hot/warm/cold data roles plus
+cross-cluster search. See [docs/architecture.mmd](docs/architecture.mmd).
 
-The multicluster technical view covers multiple authentication, firewall, and
-application/syslog sources; a Logstash ingest tier; hot/warm/cold data tiers;
-coordinating, ML, and alerting roles; cross-cluster search (CCS); and Kibana
-spaces with role-based access control (RBAC). See
-[`architecture/multicluster-diagram.mmd`](architecture/multicluster-diagram.mmd)
-and [`architecture/multicluster-architecture.svg`](architecture/multicluster-architecture.svg).
+Locally, Logstash reads `logs/auth.log`, parses timestamps, actions, usernames,
+and source IPs, and writes to the existing `auth-logs` index. The index template
+sets `@timestamp` to `date`, `source_ip` to `ip`, and status/action/user fields
+to `keyword`. Log lines are synthetic; the generator creates normal activity
+and two failed-login bursts.
 
-## Detection logic and threshold rationale
+## Quick start (Windows 11 / PowerShell)
 
-- The detector defaults to a rolling 15-minute window and alerts on **5 or more
-  failed attempts from one source IP**. This is high enough to avoid treating
-  isolated typos as brute force, while still exposing the generated bursts.
-- It also flags a spike when that IP's current count is at least **3x** its
-  expected count, estimated from its average failed-login rate in the preceding
-  24 hours. Baseline comparison is per IP and uses the same duration as the
-  current window.
-- JSON results include alert reasons, the current count, baseline estimate,
-  threshold, and check time. An optional JSON-lines log and webhook are
-  supported; notification URLs are supplied at runtime, never committed.
+Requirements: Docker Desktop with Compose and Python 3. Run from the repository
+root.
 
-## Windows 11 end-to-end verification
+1. Create the ignored local `.env` file and generate a private key if needed:
 
-Run commands from the repository root in PowerShell. Python 3 and Docker Desktop
-with the Docker Compose plugin must be installed.
+   ```powershell
+   if (-not (Test-Path .\.env)) { Copy-Item .\.env.example .\.env }
+   if ((Get-Content .\.env -Raw) -match 'replace-with-') {
+       $bytes = New-Object byte[] 32
+       $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+       $rng.GetBytes($bytes)
+       $key = ([BitConverter]::ToString($bytes)).Replace('-', '').ToLowerInvariant()
+       $rng.Dispose()
+       Set-Content -Path .\.env -Value "XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY=$key" -Encoding ascii
+   }
+   ```
 
-1. Generate 36 hours of UTC events, including normal activity and two recent
-   failed-login bursts:
+   `.env` is ignored by Git. Do not commit or share it.
+
+2. Generate sample data, start Elasticsearch and Kibana, install the mapping,
+   then start Logstash so the template exists before events are indexed:
 
    ```powershell
    python .\scripts\generate_auth_logs.py --hours 36
-   ```
-
-2. Start or inspect the existing stack (do not run `docker compose down` or
-   remove the `es_data` volume):
-
-   ```powershell
-   docker compose up -d
+   docker compose up -d elasticsearch kibana
+   do {
+       Start-Sleep -Seconds 3
+       try { $null = Invoke-RestMethod 'http://localhost:9200'; $ready = $true }
+       catch { $ready = $false }
+   } until ($ready)
+   .\scripts\setup_index_template.ps1
+   docker compose up -d logstash
    docker compose ps
    ```
 
-   **Screenshot checkpoint:** capture the running services as
-   `screenshots\docker-compose-status.png`.
-
-3. Install the template before Logstash begins a new index, or to prepare a
-   future index. The script never deletes/recreates an existing index:
+3. Confirm events are indexed:
 
    ```powershell
-   .\scripts\setup_index_template.ps1
-   Invoke-RestMethod http://localhost:9200/_index_template/auth-logs-template
+   docker compose logs --tail 40 logstash
+   Invoke-RestMethod 'http://localhost:9200/auth-logs/_count'
    ```
 
-   Without `-RecreateIndex`, an existing index retains its field types; the
-   template controls newly created `auth-logs` indices. To preserve the index
-   name and documents while applying the exact fields to an existing legacy
-   index, stop Logstash briefly and run:
+   Open Kibana at `http://localhost:5601`. Create a data view named
+   **Authentication Logs**, with pattern `auth-logs` and time field
+   `@timestamp`.
 
-   ```powershell
-   docker compose stop logstash
-   .\scripts\setup_index_template.ps1 -RecreateIndex
-   docker compose start logstash
-   ```
+## Dashboards and alerting
 
-4. Confirm Logstash is healthy and Elasticsearch has ingested the events:
+Follow [docs/kibana-setup.md](docs/kibana-setup.md) to build these Lens panels:
 
-   ```powershell
-   docker compose logs --tail 50 logstash
-   $body = '{"size":0,"query":{"range":{"@timestamp":{"gte":"now-36h"}}},"aggs":{"failed":{"filter":{"term":{"login_status":"failed"}}}}}'
-   Invoke-RestMethod -Method Post -Uri http://localhost:9200/auth-logs/_search -ContentType 'application/json' -Body $body
-   ```
+- Failed login attempts over time.
+- Total failed attempts in the last 24 hours.
+- Top source IPs generating failed attempts.
+- One-minute failed-login spikes, optionally split by source IP.
 
-   Confirm hits are present and the `failed` bucket is nonzero.
-   **Screenshot checkpoint:** capture the query and response as
-   `screenshots\parsed-log-check.png`.
+For Kibana alerting, create a rule over failed authentication events grouped by
+`source_ip`, evaluated every minute over the last 15 minutes, and alert at **5
+or more failures**. Configure a connector/action if the deployment supports it.
+The standalone script is the fallback when Kibana rule types or actions are
+unavailable.
 
-5. Open `http://localhost:5601`, create the `auth-logs` data view, and follow
-   [`docs/kibana-setup.md`](docs/kibana-setup.md) to build the four panels.
-   Capture each saved panel:
+```powershell
+# Default: last 15 minutes, alert at 5 failures/IP; 3x baseline spike check.
+.\scripts\check_brute_force.ps1
 
-   - `screenshots\kibana-failed-logins-over-time.png`
-   - `screenshots\kibana-failed-logins-24h.png`
-   - `screenshots\kibana-top-source-ips.png`
-   - `screenshots\kibana-failed-login-spikes.png`
+# Inspect the generated 36-hour sample and optionally write JSON-lines.
+.\scripts\check_brute_force.ps1 -WindowMinutes 2160 -Threshold 5 -BaselineHours 12 -LogFile .\logs\alerts.jsonl
 
-6. Run the detector against the latest 15 minutes. To demonstrate the alert
-   reliably, set a 36-hour query window with a lower test threshold (the
-   generated bursts are older than 15 minutes by the time the stack starts):
+# Optional webhook. Supply your own URL at runtime; do not commit it.
+$env:BRUTE_FORCE_WEBHOOK_URL = 'https://your-webhook-endpoint'
+.\scripts\check_brute_force.ps1
+Remove-Item Env:BRUTE_FORCE_WEBHOOK_URL
+```
 
-   ```powershell
-   .\scripts\check_brute_force.ps1 -WindowMinutes 2160 -Threshold 5 -BaselineHours 12
-   ```
+The script prints JSON, returns exit code `1` when it finds alerts, `0` when
+there are none, and `2` on errors. It defaults to five failed attempts per IP
+in 15 minutes and marks a spike at three times that IP's preceding 24-hour
+average rate.
 
-   For normal 15-minute monitoring, use:
+## Reset and cleanup
 
-   ```powershell
-   .\scripts\check_brute_force.ps1
-   ```
+To delete and rebuild only the log index, stop Logstash first, then run the
+template setup and restart it:
 
-   Optional notification examples (provide your own endpoint at runtime):
+```powershell
+docker compose stop logstash
+Invoke-RestMethod -Method Delete -Uri 'http://localhost:9200/auth-logs'
+.\scripts\setup_index_template.ps1
+docker compose start logstash
+```
 
-   ```powershell
-   .\scripts\check_brute_force.ps1 -WindowMinutes 2160 -Threshold 5 -BaselineHours 12 -LogFile .\logs\alerts.jsonl
-   $env:BRUTE_FORCE_WEBHOOK_URL = 'https://your-webhook-endpoint'
-   .\scripts\check_brute_force.ps1 -WindowMinutes 2160 -Threshold 5 -BaselineHours 12
-   Remove-Item Env:BRUTE_FORCE_WEBHOOK_URL
-   ```
+To stop and remove the containers and Compose network:
 
-   **Screenshot checkpoint:** capture the JSON output showing an alert as
-   `screenshots\brute-force-alert.png`.
+```powershell
+docker compose down
+```
 
-7. Open `architecture\multicluster-architecture.svg` in a browser or SVG viewer.
-   **Screenshot checkpoint:** capture the rendered diagram as
-   `screenshots\multicluster-architecture.png`.
+This keeps the named `es_data` volume. Use `docker compose down -v` only when
+you intentionally want to permanently remove Elasticsearch data.
 
-## Submission screenshot checklist
+## Screenshot placeholders
 
-- [ ] Running Elasticsearch, Logstash, and Kibana: `screenshots\docker-compose-status.png`
-- [ ] Parsed events and nonzero failed count: `screenshots\parsed-log-check.png`
-- [ ] Failed logins over time: `screenshots\kibana-failed-logins-over-time.png`
-- [ ] Failed login total, last 24 hours: `screenshots\kibana-failed-logins-24h.png`
-- [ ] Top failed-login source IPs: `screenshots\kibana-top-source-ips.png`
-- [ ] Failed-login spikes/unusual patterns: `screenshots\kibana-failed-login-spikes.png`
-- [ ] Detector alert JSON: `screenshots\brute-force-alert.png`
-- [ ] Rendered multicluster diagram: `screenshots\multicluster-architecture.png`
+Save submission evidence in `screenshots/` using these names:
 
-## Folder structure
+- [ ] `docker-compose-status.png` — running services.
+- [ ] `parsed-auth-logs.png` — Discover fields and indexed events.
+- [ ] `failed-logins-over-time.png` — time-series Lens panel.
+- [ ] `failed-logins-24h.png` — 24-hour total and top source IPs.
+- [ ] `failed-login-spikes.png` — spike panel with source breakdown.
+- [ ] `brute-force-alert.png` — detector JSON alert output.
+
+## Project files
 
 ```text
-architecture/   Multicluster Mermaid and rendered SVG architecture
-docs/           Kibana Lens and ES|QL panel setup
-logs/           Generated authentication events and optional alert log
-logstash/       Active Logstash pipeline
-screenshots/    Assignment evidence (capture screenshots using the checklist)
-scripts/        Log generator, index-template setup, brute-force detector
+architecture/   Existing full multicluster diagram (Mermaid and SVG)
+docs/            Architecture source and Kibana panel setup
+logs/            Synthetic auth.log and optional alert output
+logstash/        Active Logstash pipeline
+screenshots/     Submission evidence
+scripts/         Generator, index template, and detector utilities
 docker-compose.yml
-README.md
 ```

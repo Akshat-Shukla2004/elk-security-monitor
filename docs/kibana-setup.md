@@ -4,6 +4,12 @@ Open Kibana at `http://localhost:5601`. Create a data view named `auth-logs`
 with index pattern `auth-logs` and `@timestamp` as its time field. Select the
 last 24 hours in the global time picker unless a panel says otherwise.
 
+`login_status` is mapped as a `keyword` field and the template also defines a
+`login_status.keyword` compatibility subfield for saved Lens visualizations
+that reference it. Prefer the canonical `login_status` field for new charts.
+After applying a changed mapping and re-ingesting, refresh the **Authentication
+Logs** data view field list in **Stack Management > Data Views**.
+
 ## Lens panels
 
 1. **Failed login attempts over time**
