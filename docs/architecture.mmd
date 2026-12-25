@@ -41,7 +41,7 @@ flowchart LR
   end
 
   TEAMS["SOC / network / app teams"] --> SPACES
-  CCS["Cross-cluster search (CCS)"] --> COORD_A
+  CCS["Cross-cluster search (CCS)<br/>Kibana queries:<br/>clusterA:auth-logs*<br/>clusterB:firewall-logs*"] --> COORD_A
   CCS --> COORD_B
   DASH --> CCS
   RULES --> NOTIFY["Email / webhook actions"]

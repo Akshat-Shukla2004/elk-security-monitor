@@ -68,5 +68,6 @@
   <path d="M1195 550 V575" class="flow"/>
   <path d="M1050 605 C990 605 990 250 925 250" class="flow"/>
   <text x="988" y="405" class="small" transform="rotate(-90 988 405)">Cross-cluster search (CCS)</text>
-  <text x="1010" y="750" class="small">Kibana searches clusterA:auth-logs* and clusterB:firewall-logs* via remote-cluster aliases.</text>
+  <text x="1195" y="748" text-anchor="middle" class="small">Kibana searches remote clusters via CCS:</text>
+  <text x="1195" y="770" text-anchor="middle" class="small">clusterA:auth-logs* and clusterB:firewall-logs*</text>
 </svg>

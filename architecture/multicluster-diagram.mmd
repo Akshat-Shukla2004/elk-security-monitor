@@ -47,7 +47,7 @@ flowchart LR
     APPTEAM --> RBAC
     RBAC --> KIB
   end
-  KIB --> CCS["Cross-cluster search (CCS)<br/>clusterA:auth-logs*,<br/>clusterB:firewall-logs*"]
+  KIB --> CCS["Cross-cluster search (CCS)<br/>Kibana queries:<br/>clusterA:auth-logs*<br/>clusterB:firewall-logs*"]
   CCS --> COORD_A
   CCS --> COORD_B
   ALERT --> KIB
