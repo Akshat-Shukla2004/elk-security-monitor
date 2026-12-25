@@ -1,146 +1,235 @@
 # ELK Security Monitor
 
-A local Elastic Stack 8.17.0 demo for authentication-log ingestion, Kibana
-visualization, and brute-force detection. Docker Compose remains a single-node
-setup; [the architecture diagram](docs/architecture.mmd) shows a multicluster
-target design.
+A security monitoring project built using the Elastic Stack (Elasticsearch, Logstash and Kibana). The project collects authentication logs, identifies failed login attempts and helps detect suspicious login activity that could indicate a brute-force attack.
 
-## Architecture
+The local implementation runs through Docker Compose, with a proposed multicluster architecture included to demonstrate how the system could scale in a production environment.
 
-Authentication, firewall, and application/syslog sources send events through
-Logstash parsing and normalization into Elasticsearch data clusters. Kibana
-spaces and RBAC separate team access; dashboards, Kibana alert rules, and the
-standalone detection script provide monitoring and notifications. The
-multicluster diagram includes coordinating and hot/warm/cold data roles plus
-cross-cluster search. See [docs/architecture.mmd](docs/architecture.mmd).
+## 1. Architecture and Implementation
 
-Locally, Logstash reads `logs/auth.log`, parses timestamps, actions, usernames,
-and source IPs, and writes to the existing `auth-logs` index. The index template
-sets `@timestamp` to `date`, `source_ip` to `ip`, and status/action/user fields
-to `keyword`. Log lines are synthetic; the generator creates normal activity
-and two failed-login bursts.
+### Local implementation
 
-## Quick start (Windows 11 / PowerShell)
+The project uses the following components:
 
-Requirements: Docker Desktop with Compose and Python 3. Run from the repository
-root.
+- **Elasticsearch 8.17.0:** Stores and indexes the processed authentication logs.
+- **Logstash 8.17.0:** Reads authentication logs, parses individual events and extracts relevant information.
+- **Kibana 8.17.0:** Provides a visual interface for exploring logs, creating dashboards and configuring alerts.
+- **Docker Compose:** Runs all three services in separate containers.
 
-1. Create the ignored local `.env` file and generate a private key if needed:
+The local data flow is:
 
-   ```powershell
-   if (-not (Test-Path .\.env)) { Copy-Item .\.env.example .\.env }
-   if ((Get-Content .\.env -Raw) -match 'replace-with-') {
-       $bytes = New-Object byte[] 32
-       $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-       $rng.GetBytes($bytes)
-       $key = ([BitConverter]::ToString($bytes)).Replace('-', '').ToLowerInvariant()
-       $rng.Dispose()
-       Set-Content -Path .\.env -Value "XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY=$key" -Encoding ascii
-   }
-   ```
+1. Authentication events are generated and stored in `logs/auth.log`.
+2. Logstash reads the log file and processes each entry using Grok patterns.
+3. Relevant fields such as timestamp, username, source IP and login action are extracted.
+4. Failed and successful login events are identified and assigned a corresponding login status.
+5. Processed events are sent to Elasticsearch and stored in the `auth-logs` index.
+6. Kibana uses the indexed data to create visualizations and monitor suspicious activity.
 
-   `.env` is ignored by Git. Do not commit or share it.
+### Proposed multicluster architecture
 
-2. Generate sample data, start Elasticsearch and Kibana, install the mapping,
-   then start Logstash so the template exists before events are indexed:
+The project also includes a separate architecture diagram showing how the solution could be extended to support multiple log sources, users and Elasticsearch clusters.
 
-   ```powershell
-   python .\scripts\generate_auth_logs.py --hours 36
-   docker compose up -d elasticsearch kibana
-   do {
-       Start-Sleep -Seconds 3
-       try { $null = Invoke-RestMethod 'http://localhost:9200'; $ready = $true }
-       catch { $ready = $false }
-   } until ($ready)
-   .\scripts\setup_index_template.ps1
-   docker compose up -d logstash
-   docker compose ps
-   ```
+The proposed design includes:
 
-3. Confirm events are indexed:
+- Multiple Logstash instances for collecting logs from different sources.
+- Two Elasticsearch clusters with coordinating, hot, warm and cold data nodes.
+- Cross-cluster search for querying data across clusters.
+- Kibana spaces and role-based access control (RBAC) for different teams.
+- Centralized monitoring, alerting and anomaly detection.
 
-   ```powershell
-   docker compose logs --tail 40 logstash
-   Invoke-RestMethod 'http://localhost:9200/auth-logs/_count'
-   ```
+The multicluster architecture is a proposed production design. The current Docker implementation is a single-node demonstration of the core ingestion and monitoring workflow.
 
-   Open Kibana at `http://localhost:5601`. Create a data view named
-   **Authentication Logs**, with pattern `auth-logs` and time field
-   `@timestamp`.
+Architecture diagram: `architecture/multicluster-architecture.svg`
 
-## Dashboards and alerting
+## 2. Log Ingestion and Processing
 
-Follow [docs/kibana-setup.md](docs/kibana-setup.md) to build these Lens panels:
+Sample authentication logs are generated using `scripts/generate_auth_logs.py`. The generated dataset contains successful logins, failed logins and two deliberately created bursts of failed login activity from different IP addresses.
 
-- Failed login attempts over time.
-- Total failed attempts in the last 24 hours.
-- Top source IPs generating failed attempts.
-- One-minute failed-login spikes, optionally split by source IP.
+Each log entry follows this format:
 
-For Kibana alerting, create a rule over failed authentication events grouped by
-`source_ip`, evaluated every minute over the last 15 minutes, and alert at **5
-or more failures**. Configure a connector/action if the deployment supports it.
-The standalone script is the fallback when Kibana rule types or actions are
-unavailable.
+`2026-12-24T10:09:00Z ERROR LOGIN_FAILED user=admin ip=192.168.1.20`
+
+Logstash uses Grok patterns to extract the following fields:
+
+- `timestamp`: Time of the authentication event.
+- `level`: Log severity.
+- `auth_action`: LOGIN_SUCCESS or LOGIN_FAILED.
+- `username`: Account involved in the login attempt.
+- `source_ip`: IP address from which the request originated.
+
+The date filter converts the extracted timestamp into Elasticsearch's `@timestamp` field.
+
+A separate `login_status` field is assigned based on the authentication action:
+
+- `failed` for LOGIN_FAILED.
+- `success` for LOGIN_SUCCESS.
+
+All events are tagged with `event_type: authentication` and indexed in Elasticsearch under `auth-logs`.
+
+An Elasticsearch index template is also provided to define appropriate field mappings, including date, IP and keyword fields.
+
+## 3. Failed Login Detection and Alerting
+
+Failed login attempts are identified during Logstash processing by checking the authentication action in each event.
+
+When an event contains `LOGIN_FAILED`, its `login_status` is set to `failed`. This makes it possible to filter failed authentication events independently from successful logins in Elasticsearch and Kibana.
+
+The Kibana dashboard is designed to monitor:
+
+1. Failed login attempts over time.
+2. Total failed login attempts during the last 24 hours.
+3. IP addresses generating the highest number of failed attempts.
+4. Unusual spikes in failed login activity.
+
+### Brute-force detection
+
+A Python-based detection script is also included in `scripts/check_brute_force.py`.
+
+It queries Elasticsearch and groups failed login attempts by source IP.
+
+The detection logic uses two checks:
+
+- **Threshold detection:** Flags an IP address generating 5 or more failed login attempts within a 15-minute window.
+- **Spike detection:** Compares the current activity against the IP's average activity during the preceding 24 hours. A spike is identified when the current activity is at least three times the expected rate.
+
+For a new IP without historical activity, at least 10 failed attempts are required for the additional spike condition.
+
+Detected alerts can be printed as JSON, saved to a JSON-lines file or sent to an external webhook if configured.
+
+Kibana alerting can also be configured to monitor failed login activity, grouped by source IP, using the same five-attempt threshold over a 15-minute period.
+
+## 4. Running the Project
+
+### Prerequisites
+
+- Windows 11
+- Docker Desktop
+- Python 3
+- PowerShell
+
+### Setup
+
+Clone the repository and open a terminal in the project directory.
+
+First, create the local environment file:
 
 ```powershell
-# Default: last 15 minutes, alert at 5 failures/IP; 3x baseline spike check.
-.\scripts\check_brute_force.ps1
-
-# Inspect the generated 36-hour sample and optionally write JSON-lines.
-.\scripts\check_brute_force.ps1 -WindowMinutes 2160 -Threshold 5 -BaselineHours 12 -LogFile .\logs\alerts.jsonl
-
-# Optional webhook. Supply your own URL at runtime; do not commit it.
-$env:BRUTE_FORCE_WEBHOOK_URL = 'https://your-webhook-endpoint'
-.\scripts\check_brute_force.ps1
-Remove-Item Env:BRUTE_FORCE_WEBHOOK_URL
+Copy-Item .env.example .env
 ```
 
-The script prints JSON, returns exit code `1` when it finds alerts, `0` when
-there are none, and `2` on errors. It defaults to five failed attempts per IP
-in 15 minutes and marks a spike at three times that IP's preceding 24-hour
-average rate.
+Generate a private 64-character hexadecimal encryption key and replace the placeholder in `.env`. This key is used by Kibana for encrypted saved objects. Do not commit `.env` to GitHub.
 
-## Reset and cleanup
-
-To delete and rebuild only the log index, stop Logstash first, then run the
-template setup and restart it:
+Generate the sample authentication logs:
 
 ```powershell
-docker compose stop logstash
-Invoke-RestMethod -Method Delete -Uri 'http://localhost:9200/auth-logs'
+python .\scripts\generate_auth_logs.py --hours 36
+```
+
+Start Elasticsearch and Kibana:
+
+```powershell
+docker compose up -d elasticsearch kibana
+```
+
+Once Elasticsearch is healthy, install the index template:
+
+```powershell
 .\scripts\setup_index_template.ps1
-docker compose start logstash
 ```
 
-To stop and remove the containers and Compose network:
+Start Logstash:
 
 ```powershell
-docker compose down
+docker compose up -d logstash
 ```
 
-This keeps the named `es_data` volume. Use `docker compose down -v` only when
-you intentionally want to permanently remove Elasticsearch data.
+Verify the running containers:
 
-## Screenshot placeholders
+```powershell
+docker compose ps
+```
 
-Save submission evidence in `screenshots/` using these names:
+Check Logstash logs:
 
-- [ ] `docker-compose-status.png` — running services.
-- [ ] `parsed-auth-logs.png` — Discover fields and indexed events.
-- [ ] `failed-logins-over-time.png` — time-series Lens panel.
-- [ ] `failed-logins-24h.png` — 24-hour total and top source IPs.
-- [ ] `failed-login-spikes.png` — spike panel with source breakdown.
-- [ ] `brute-force-alert.png` — detector JSON alert output.
+```powershell
+docker compose logs logstash --tail 40
+```
 
-## Project files
+Verify that events have been indexed:
+
+```powershell
+Invoke-RestMethod 'http://localhost:9200/auth-logs/_count'
+```
+
+### Accessing Kibana
+
+Open:
+
+`http://localhost:5601`
+
+Create a data view with:
+
+- Name: Authentication Logs
+- Index pattern: `auth-logs`
+- Time field: `@timestamp`
+
+The data is now available in Kibana Discover and can be used to create visualizations.
+
+## 5. Running the Brute-Force Detection Script
+
+To check failed login activity during the last 15 minutes:
+
+```powershell
+.\scripts\check_brute_force.ps1
+```
+
+To inspect the generated 36-hour sample dataset and detect the deliberately generated bursts:
+
+```powershell
+.\scripts\check_brute_force.ps1 -WindowMinutes 2160 -Threshold 5 -BaselineHours 24
+```
+
+The script returns JSON containing the detected source IPs, failed attempt counts and reasons for generating alerts.
+
+An optional webhook can be configured through the `BRUTE_FORCE_WEBHOOK_URL` environment variable.
+
+## 6. Project Structure
 
 ```text
-architecture/   Existing full multicluster diagram (Mermaid and SVG)
-docs/            Architecture source and Kibana panel setup
-logs/            Synthetic auth.log and optional alert output
-logstash/        Active Logstash pipeline
-screenshots/     Submission evidence
-scripts/         Generator, index template, and detector utilities
-docker-compose.yml
+elk-security-monitor/
+│
+├── architecture/
+│   ├── multicluster-architecture.svg
+│   └── multicluster-diagram.mmd
+│
+├── docs/
+│   ├── architecture.mmd
+│   └── kibana-setup.md
+│
+├── logs/
+│   └── auth.log
+│
+├── logstash/
+│   └── pipeline/
+│       └── logstack.conf
+│
+├── screenshots/
+│
+├── scripts/
+│   ├── generate_auth_logs.py
+│   ├── setup_index_template.ps1
+│   ├── check_brute_force.py
+│   └── check_brute_force.ps1
+│
+├── .env.example
+├── .gitignore
+├── docker-compose.yml
+└── README.md
 ```
+
+## 7. Screenshots
+
+Screenshots of the Docker services, indexed authentication logs, Kibana dashboard and configured alert are included in the `screenshots/` directory.
+
+---
+
+**Technology Stack:** Elasticsearch 8.17.0 | Logstash 8.17.0 | Kibana 8.17.0 | Python | PowerShell | Docker Compose
