@@ -1,14 +1,24 @@
 # Kibana panels and alerting
 
-Open Kibana at `http://localhost:5601`. Create a data view named `auth-logs`
-with index pattern `auth-logs` and `@timestamp` as its time field. Select the
-last 24 hours in the global time picker unless a panel says otherwise.
+Open Kibana at `http://localhost:5601`. Create a data view named
+**Authentication Logs** with index pattern `auth-logs` and `@timestamp` as its
+time field. Select the last 24 hours in the global time picker unless a panel
+says otherwise.
 
-`login_status` is mapped as a `keyword` field and the template also defines a
-`login_status.keyword` compatibility subfield for saved Lens visualizations
-that reference it. Prefer the canonical `login_status` field for new charts.
-After applying a changed mapping and re-ingesting, refresh the **Authentication
-Logs** data view field list in **Stack Management > Data Views**.
+The Lens steps below are configuration instructions, not a claim that every
+panel is already saved. The current dashboard screenshots show a login-status
+pie, a 30-minute event-count trend, and source-IP visualizations; they are in
+edit mode with unsaved changes and do not document all four failed-only panels.
+
+The current `auth-logs` index maps `login_status` as `keyword`, so use that
+field in Lens and ES|QL. It does not currently have a `login_status.keyword`
+subfield; a visualization that references that name can return no buckets.
+The index template defines this compatibility subfield for newly created
+indices. To apply it to the existing index, run
+`.\scripts\setup_index_template.ps1 -RecreateIndex` from the repository root.
+That option temporarily backs up and reindexes the documents; refresh the
+**Authentication Logs** data view field list in **Stack Management > Data
+Views** afterward.
 
 ## Lens panels
 
@@ -73,15 +83,21 @@ deployment.
 
 ## Kibana alerting and fallback
 
-Kibana rule availability and actions depend on the license and configured
-connectors. If available, create a rule over `auth-logs` for failed events
-grouped by `source_ip`, evaluated every minute over the last 15 minutes, and
-alert when a group has **5 or more** events. Kibana may offer different
-grouping/aggregation capabilities depending on the rule type and license.
+Kibana rule types and actions depend on the deployment, license, and configured
+connectors. The intended condition is failed events (`login_status: "failed"`)
+grouped by `source_ip`, checked every minute over 15 minutes, with an alert at
+**5 or more** events per group. Configure that only if the available rule type
+supports the required grouping and threshold. The screenshot
+[`../screenshots/elk_04.jpeg`](../screenshots/elk_04.jpeg) shows an enabled rule
+and a succeeded run, but not its query, grouping, threshold, or actions; those
+settings must be checked in Kibana before claiming they are configured.
 
-The included `scripts/check_brute_force.py` provides an independent fallback:
+The included [`../scripts/check_brute_force.py`](../scripts/check_brute_force.py)
+provides an independent fallback:
 it queries Elasticsearch directly, alerts at 5 failed attempts per IP in a
 configurable 15-minute window, and flags a spike when that count is also at
-least 3x the IP's average rate over the preceding 24 hours. It can append
-JSON-lines to a log file and/or POST JSON to `BRUTE_FORCE_WEBHOOK_URL`. No
-Kibana paid alerting feature is required.
+least 3x the IP's average rate over the preceding 24 hours. If there is no
+baseline data for the IP, the spike condition is twice the configured
+threshold. It paginates the source-IP aggregation. It can append JSON-lines to
+a log file and/or POST JSON to `BRUTE_FORCE_WEBHOOK_URL`. No Kibana alerting
+feature is required for this fallback.

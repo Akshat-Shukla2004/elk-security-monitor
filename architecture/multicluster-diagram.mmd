@@ -1,53 +1,71 @@
 flowchart LR
-  subgraph Sources["Log sources"]
-    AUTH["Authentication servers"]
-    FW["Firewalls / network devices"]
-    APP["Applications / syslog"]
-  end
+  subgraph Proposed["PROPOSED PRODUCTION DESIGN<br/>Separate from the local single-node Docker Compose implementation"]
+    direction LR
 
-  subgraph Ingest["Ingest tier"]
-    LS1["Logstash cluster A"]
-    LS2["Logstash cluster B"]
-    PIPE["Parsing, ECS normalization,<br/>enrichment and routing"]
-    AUTH --> LS1
-    FW --> LS1
-    APP --> LS2
-    LS1 --> PIPE
-    LS2 --> PIPE
-  end
+    subgraph Sources["Log sources"]
+      AUTH["Authentication systems"]
+      FIREWALL["Firewalls"]
+      APP["Applications / syslog"]
+    end
 
-  subgraph ClusterA["Elastic cluster A - primary"]
-    COORD_A["Coordinating / ingest nodes"]
-    HOT_A["Hot data nodes"]
-    WARM_A["Warm data nodes"]
-    COLD_A["Cold / frozen data nodes"]
-    ML["ML / anomaly detection"]
-    ALERT["Alerting / notification rules"]
-    COORD_A --> HOT_A --> WARM_A --> COLD_A
-    ML --> HOT_A
-    ALERT --> COORD_A
-  end
+    subgraph Ingest["Log ingestion"]
+      LS1["Logstash instance A"]
+      LS2["Logstash instance B"]
+      PARSE["Parse, normalize, enrich"]
+      AUTH --> LS1
+      FIREWALL --> LS1
+      APP --> LS2
+      LS1 --> PARSE
+      LS2 --> PARSE
+    end
 
-  subgraph ClusterB["Elastic cluster B - regional"]
-    COORD_B["Coordinating nodes"]
-    DATA_B["Hot / warm data nodes"]
-    COORD_B --> DATA_B
-  end
+    subgraph ClusterA["Elasticsearch cluster A"]
+      COORD_A["Coordinating / ingest nodes"]
+      HOT_A["Hot data tier"]
+      WARM_A["Warm data tier"]
+      COLD_A["Cold data tier"]
+      ILM_A["ILM policies<br/>Lifecycle-managed storage;<br/>not processing stages"]
+      ML["Optional ML / anomaly jobs"]
+      COORD_A --> HOT_A
+      ILM_A -.-> HOT_A
+      ILM_A -.-> WARM_A
+      ILM_A -.-> COLD_A
+      HOT_A --> ML
+    end
 
-  PIPE --> COORD_A
-  PIPE --> COORD_B
-  subgraph Access["Kibana and team access"]
-    KIB["Kibana spaces"]
-    SOC["SOC team"]
-    NET["Network team"]
-    APPTEAM["Application teams"]
-    RBAC["Role-based access control<br/>cluster privileges + index privileges"]
-    SOC --> RBAC
-    NET --> RBAC
-    APPTEAM --> RBAC
-    RBAC --> KIB
+    subgraph ClusterB["Elasticsearch cluster B"]
+      COORD_B["Coordinating nodes"]
+      HOT_B["Hot data tier"]
+      WARM_B["Warm data tier"]
+      ILM_B["ILM policies"]
+      COORD_B --> HOT_B
+      ILM_B -.-> HOT_B
+      ILM_B -.-> WARM_B
+    end
+
+    subgraph Kibana["Kibana and alerting"]
+      TEAMS["SOC, network and application teams"]
+      RBAC["RBAC roles and cluster/index privileges"]
+      SPACES["Kibana spaces"]
+      DASH["Discover and dashboards"]
+      RULES["Kibana alert rules<br/>when available and configured"]
+      TEAMS --> RBAC --> SPACES --> DASH
+      DASH --> RULES
+    end
+
+    CCS["Cross-cluster search (CCS)<br/>clusterA:auth-logs*<br/>clusterB:firewall-logs*"]
+    NOTIFY["Optional email / webhook actions"]
+    SCRIPT["Brute-force script<br/>15-minute threshold + baseline"]
+    ESAPI["Elasticsearch _search API"]
+
+    PARSE --> COORD_A
+    PARSE --> COORD_B
+    DASH --> CCS
+    CCS --> COORD_A
+    CCS --> COORD_B
+    RULES --> NOTIFY
+    SCRIPT --> ESAPI
+    ESAPI --> COORD_A
+    ESAPI --> COORD_B
+    SCRIPT --> NOTIFY
   end
-  KIB --> CCS["Cross-cluster search (CCS)<br/>Kibana queries:<br/>clusterA:auth-logs*<br/>clusterB:firewall-logs*"]
-  CCS --> COORD_A
-  CCS --> COORD_B
-  ALERT --> KIB

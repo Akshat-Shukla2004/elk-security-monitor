@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900" role="img" aria-labelledby="title desc">
   <title id="title">Multicluster ELK security monitoring architecture</title>
-  <desc id="desc">Auth, firewall, and application logs flow through Logstash into two Elasticsearch clusters. Kibana teams use spaces and RBAC with cross-cluster search, alerting, and ML.</desc>
+  <desc id="desc">Proposed production design, separate from the local single-node Docker Compose demo. Authentication, firewall, and application logs flow through multiple Logstash instances into two Elasticsearch clusters. Hot, warm, and cold nodes are lifecycle-managed storage tiers. Kibana teams use spaces and RBAC with cross-cluster search and alerting.</desc>
   <defs>
     <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto">
       <path d="M0,0 L0,6 L9,3 z" fill="#52677d"/>
@@ -15,10 +15,13 @@
       .flow { fill: none; stroke: #52677d; stroke-width: 2.4; marker-end: url(#arrow); }
       .small { font-size: 15px; }
       .label { font-size: 17px; font-weight: 600; }
+      .subtitle { font-size: 16px; font-weight: 600; }
+      .note { font-size: 13px; }
     </style>
   </defs>
   <rect width="1440" height="900" fill="#fbfdff"/>
   <text x="48" y="50" class="title">Multicluster ELK Security Monitoring Architecture</text>
+  <text x="48" y="78" class="subtitle">PROPOSED PRODUCTION DESIGN — separate from the local single-node Docker Compose demo</text>
 
   <rect x="35" y="100" width="220" height="600" class="cluster"/>
   <text x="58" y="138" class="section">Log sources</text>
@@ -41,33 +44,37 @@
   <rect x="590" y="100" width="380" height="600" class="cluster"/>
   <text x="615" y="138" class="section">Elastic cluster A - primary</text>
   <rect x="635" y="175" width="290" height="62" class="node"/><text x="780" y="213" text-anchor="middle" class="label">Coordinating / ingest nodes</text>
-  <rect x="635" y="270" width="290" height="62" class="node"/><text x="780" y="308" text-anchor="middle" class="label">Hot data nodes</text>
-  <rect x="635" y="365" width="290" height="62" class="node"/><text x="780" y="403" text-anchor="middle" class="label">Warm data nodes</text>
-  <rect x="635" y="460" width="290" height="62" class="node"/><text x="780" y="498" text-anchor="middle" class="label">Cold / frozen data nodes</text>
-  <rect x="625" y="565" width="135" height="74" class="node"/><text x="692" y="597" text-anchor="middle" class="label">ML</text><text x="692" y="620" text-anchor="middle" class="small">anomaly jobs</text>
-  <rect x="795" y="565" width="145" height="74" class="node"/><text x="867" y="597" text-anchor="middle" class="label">Alerting</text><text x="867" y="620" text-anchor="middle" class="small">rules / actions</text>
+  <rect x="635" y="270" width="290" height="62" class="node"/><text x="780" y="308" text-anchor="middle" class="label">Hot data tier</text>
+  <rect x="635" y="365" width="290" height="62" class="node"/><text x="780" y="403" text-anchor="middle" class="label">Warm data tier</text>
+  <rect x="635" y="460" width="290" height="62" class="node"/><text x="780" y="498" text-anchor="middle" class="label">Cold / frozen data tier</text>
+  <text x="780" y="546" text-anchor="middle" class="note">ILM manages storage tiers per policy; these are not processing stages.</text>
+  <rect x="635" y="565" width="290" height="62" class="node"/><text x="780" y="603" text-anchor="middle" class="label">Optional ML / anomaly jobs</text>
 
   <rect x="1010" y="100" width="370" height="280" class="cluster"/>
   <text x="1035" y="138" class="section">Elastic cluster B - regional</text>
   <rect x="1050" y="185" width="290" height="62" class="node"/><text x="1195" y="223" text-anchor="middle" class="label">Coordinating nodes</text>
-  <rect x="1050" y="280" width="290" height="62" class="node"/><text x="1195" y="318" text-anchor="middle" class="label">Hot / warm data nodes</text>
+  <rect x="1050" y="280" width="290" height="62" class="node"/><text x="1195" y="318" text-anchor="middle" class="label">Hot / warm data tiers</text>
+  <text x="1195" y="365" text-anchor="middle" class="note">Storage tiers managed by lifecycle policy</text>
 
-  <rect x="1010" y="420" width="370" height="280" class="cluster"/>
+  <rect x="1010" y="420" width="370" height="330" class="cluster"/>
   <text x="1035" y="458" class="section">Kibana / team access</text>
-  <rect x="1050" y="490" width="290" height="60" class="team"/><text x="1195" y="527" text-anchor="middle" class="label">Kibana spaces by team</text>
-  <rect x="1050" y="575" width="290" height="60" class="team"/><text x="1195" y="612" text-anchor="middle" class="label">RBAC: roles + index privileges</text>
-  <text x="1195" y="665" text-anchor="middle" class="small">SOC · Network · Application teams</text>
+  <rect x="1050" y="485" width="290" height="55" class="team"/><text x="1195" y="518" text-anchor="middle" class="label">Kibana spaces / dashboards</text>
+  <rect x="1050" y="560" width="290" height="55" class="team"/><text x="1195" y="593" text-anchor="middle" class="label">RBAC: roles + index privileges</text>
+  <rect x="1050" y="635" width="290" height="55" class="team"/>
+  <text x="1195" y="658" text-anchor="middle" class="label">Kibana alert rules</text>
+  <text x="1195" y="680" text-anchor="middle" class="note">(where supported)</text>
+  <text x="1195" y="725" text-anchor="middle" class="small">SOC · Network · Application teams</text>
 
   <path d="M225 220 H340" class="flow"/><path d="M225 360 C280 360 285 241 340 241" class="flow"/>
   <path d="M225 500 C280 500 285 390 340 390" class="flow"/>
   <path d="M425 282 V520" class="flow"/><path d="M510 570 H635 V206" class="flow"/>
   <path d="M925 206 H1050 V216" class="flow"/>
-  <path d="M780 237 V270" class="flow"/><path d="M780 332 V365" class="flow"/><path d="M780 427 V460" class="flow"/>
-  <path d="M760 602 H795" class="flow"/>
-  <path d="M925 206 C990 206 990 520 1050 520" class="flow"/>
-  <path d="M1195 550 V575" class="flow"/>
-  <path d="M1050 605 C990 605 990 250 925 250" class="flow"/>
+  <path d="M780 237 V270" class="flow"/>
+  <path d="M925 206 C990 206 990 512 1050 512" class="flow"/>
+  <path d="M1195 540 V560" class="flow"/>
+  <path d="M1195 615 V635" class="flow"/>
+  <path d="M1050 512 C990 512 990 250 925 250" class="flow"/>
   <text x="988" y="405" class="small" transform="rotate(-90 988 405)">Cross-cluster search (CCS)</text>
-  <text x="1195" y="748" text-anchor="middle" class="small">Kibana searches remote clusters via CCS:</text>
-  <text x="1195" y="770" text-anchor="middle" class="small">clusterA:auth-logs* and clusterB:firewall-logs*</text>
+  <text x="1195" y="800" text-anchor="middle" class="small">Kibana searches remote clusters via CCS:</text>
+  <text x="1195" y="822" text-anchor="middle" class="small">clusterA:auth-logs* and clusterB:firewall-logs*</text>
 </svg>

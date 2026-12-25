@@ -16,23 +16,49 @@ from typing import Any
 
 def search(es_url: str, query: dict[str, Any]) -> dict[str, Any]:
     url = f"{es_url.rstrip('/')}/auth-logs/_search"
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(query).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
     try:
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(query).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
         with urllib.request.urlopen(request, timeout=20) as response:
             result = json.loads(response.read().decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace").strip()
+        raise RuntimeError(
+            f"Elasticsearch returned HTTP {exc.code} for {url}: {detail}"
+        ) from exc
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
         raise RuntimeError(f"Elasticsearch search failed at {url}: {exc}") from exc
-    if result.get("timed_out") or result.get("_shards", {}).get("failed", 0):
+    if not isinstance(result, dict):
+        raise RuntimeError(f"Elasticsearch returned a non-object response from {url}.")
+    if result.get("error"):
+        raise RuntimeError(
+            f"Elasticsearch reported an error for {url}: {result['error']}"
+        )
+    shards = result.get("_shards", {})
+    if not isinstance(shards, dict):
+        raise RuntimeError(f"Elasticsearch returned invalid shard status from {url}.")
+    if result.get("timed_out") or shards.get("failed", 0):
         raise RuntimeError(f"Elasticsearch returned an incomplete search: {result}")
     return result
 
 
-def failed_query(start: str, end: str, size: int = 1000) -> dict[str, Any]:
+def failed_query(
+    start: str,
+    end: str,
+    after_key: dict[str, Any] | None = None,
+    page_size: int = 500,
+) -> dict[str, Any]:
+    composite: dict[str, Any] = {
+        "size": page_size,
+        "sources": [{"source_ip": {"terms": {"field": "source_ip"}}}],
+    }
+    if after_key is not None:
+        composite["after"] = after_key
+
     return {
         "size": 0,
         "query": {
@@ -45,15 +71,53 @@ def failed_query(start: str, end: str, size: int = 1000) -> dict[str, Any]:
         },
         "aggs": {
             "source_ips": {
-                "terms": {"field": "source_ip", "size": size},
+                "composite": composite,
             }
         },
     }
 
 
 def buckets(result: dict[str, Any]) -> dict[str, int]:
-    values = result.get("aggregations", {}).get("source_ips", {}).get("buckets", [])
-    return {str(bucket["key"]): int(bucket["doc_count"]) for bucket in values}
+    try:
+        values = result["aggregations"]["source_ips"]["buckets"]
+        return {
+            str(bucket["key"]["source_ip"]): int(bucket["doc_count"])
+            for bucket in values
+        }
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError(
+            "Elasticsearch response did not contain valid source-IP buckets."
+        ) from exc
+
+
+def source_ip_counts(es_url: str, start: str, end: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    after_key: dict[str, Any] | None = None
+
+    while True:
+        result = search(es_url, failed_query(start, end, after_key=after_key))
+        aggregations = result.get("aggregations")
+        if not isinstance(aggregations, dict):
+            raise RuntimeError("Elasticsearch response has no aggregation object.")
+        aggregation = aggregations.get("source_ips", {})
+        if not isinstance(aggregation, dict):
+            raise RuntimeError(
+                "Elasticsearch response has invalid source-IP aggregation."
+            )
+        page = buckets(result)
+        repeated = counts.keys() & page.keys()
+        if repeated:
+            raise RuntimeError(
+                f"Composite aggregation returned duplicate source IPs: {sorted(repeated)}"
+            )
+        counts.update(page)
+
+        next_after = aggregation.get("after_key")
+        if not page or next_after is None:
+            return counts
+        if not isinstance(next_after, dict) or next_after == after_key:
+            raise RuntimeError("Elasticsearch composite aggregation did not advance.")
+        after_key = next_after
 
 
 def evaluate(
@@ -97,17 +161,22 @@ def evaluate(
 
 
 def send_webhook(url: str, payload: dict[str, Any]) -> None:
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
     try:
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
         with urllib.request.urlopen(request, timeout=20) as response:
             if response.status < 200 or response.status >= 300:
                 raise RuntimeError(f"Webhook returned HTTP {response.status}")
-    except urllib.error.URLError as exc:
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace").strip()
+        raise RuntimeError(
+            f"Webhook returned HTTP {exc.code}: {detail}"
+        ) from exc
+    except (OSError, ValueError) as exc:
         raise RuntimeError(f"Webhook notification failed: {exc}") from exc
 
 
@@ -131,21 +200,11 @@ def main() -> int:
     window_start = now - timedelta(minutes=args.window_minutes)
     baseline_start = window_start - timedelta(hours=args.baseline_hours)
     try:
-        current = buckets(
-            search(
-                args.url,
-                failed_query(
-                    window_start.isoformat(), now.isoformat()
-                ),
-            )
+        current = source_ip_counts(
+            args.url, window_start.isoformat(), now.isoformat()
         )
-        baseline = buckets(
-            search(
-                args.url,
-                failed_query(
-                    baseline_start.isoformat(), window_start.isoformat()
-                ),
-            )
+        baseline = source_ip_counts(
+            args.url, baseline_start.isoformat(), window_start.isoformat()
         )
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
